@@ -360,6 +360,8 @@ const PEER_OPTIONS={debug:1,config:{iceServers:[
 function peerErrorText(e){const map={
  'unavailable-id':'Ce code de partie est déjà utilisé. Réessaie.',
  'peer-unavailable':'Partie introuvable. Vérifie le code et vérifie que l’hôte est encore connecté.',
+ 'invalid-id':'Code de partie refusé par le serveur. Recharge la page et recrée une partie.',
+ 'id-taken':'Ce code est déjà utilisé. Recrée une partie.',
  'network':'Serveur de connexion indisponible. Réessaie dans quelques instants.',
  'server-error':'Le serveur de connexion rencontre un problème.',
  'socket-error':'Connexion au serveur de signalisation impossible.',
@@ -371,9 +373,10 @@ function startHost(){
  if(playing||peer)return;
  if(!window.Peer){alert('PeerJS ne s’est pas chargé. Vérifie ta connexion Internet puis recharge la page.');return;}
  mode='host';loadMap(+$('map').value);for(const k in E)delete E[k];
- CODE=Math.random().toString(36).slice(2,10).toUpperCase();
+ // ID uniquement alphanumérique : compatible avec le serveur public PeerJS.
+ CODE='LO'+Math.random().toString(36).slice(2,10).toUpperCase();
  netStatus('Création de la partie…');
- peer=new Peer('lo-'+CODE,PEER_OPTIONS);
+ peer=new Peer(CODE,PEER_OPTIONS);
  peer.on('open',()=>{
   ME=mkEnt('h',nm(),true);setSpawn(ME);begin();
   $('codeh').textContent='CODE DE LA PARTIE : '+CODE;
@@ -395,7 +398,8 @@ function startHost(){
    }else if(d.t==='h'&&Number.isFinite(d.d)&&d.d>0&&d.d<=300)applyHit(d.to,d.d,!!d.hd,c.peer,String(d.wn||'Arme'));
   });
   c.on('close',()=>{conns=conns.filter(x=>x!==c);removeEnt(c.peer);});
-  c.on('error',e=>console.warn('Erreur connexion joueur',e));
+  c.on('error',e=>{console.warn('Erreur connexion joueur',e);netStatus('Un joueur a perdu sa connexion.');});
+  c.on('open',()=>netStatus('Un joueur est connecté.'));
  });
  const syncTimer=setInterval(()=>{
   if(!peer||peer.destroyed){clearInterval(syncTimer);return;}
@@ -408,21 +412,21 @@ function worldMsg(){const pl={};for(const id in E){const e=E[id];pl[id]={n:e.n,p
 function startJoin(code){
  if(playing||peer)return;
  if(!window.Peer){alert('PeerJS ne s’est pas chargé. Vérifie ta connexion Internet puis recharge la page.');return;}
- const room=String(code||'').trim().toUpperCase().replace(/^LO-/,'');
- if(!/^[A-Z0-9]{5,12}$/.test(room)){alert('Entre un code de partie valide.');return;}
+ const room=String(code||'').trim().toUpperCase().replace(/\s+/g,'');
+ if(!/^[A-Z0-9]{6,12}$/.test(room)){alert('Entre un code de partie valide.');return;}
  mode='client';netStatus('Connexion au serveur…');
  peer=new Peer(undefined,PEER_OPTIONS);
  peer.on('open',id=>{
   for(const k in E)delete E[k];
   ME=mkEnt(id,nm(),true);
   netStatus('Recherche de la partie '+room+'…');
-  hostConn=peer.connect('lo-'+room,{reliable:true,serialization:'json'});
+  hostConn=peer.connect(room,{reliable:true,serialization:'json'});
   let connected=false;
-  const timeout=setTimeout(()=>{if(!connected&&!playing){netStatus('Délai dépassé. Vérifie le code et que l’hôte a bien créé sa partie.');}},15000);
+  const timeout=setTimeout(()=>{if(!connected&&!playing){netStatus('Connexion impossible après 20 secondes. Vérifie le code, que l’hôte est toujours dans la partie et que les deux appareils ont Internet.');try{hostConn.close();}catch(e){}}},20000);
   hostConn.on('open',()=>{
    connected=true;clearTimeout(timeout);
-   netStatus('Connecté ! Chargement de la partie…');
-   hostConn.send({t:'j',n:nm()});
+   netStatus('Connexion établie. Synchronisation du jeu…');
+   try{hostConn.send({t:'j',n:nm()});}catch(e){netStatus('Impossible d’envoyer les informations au serveur de partie.');}
   });
   hostConn.on('data',d=>{if(d&&d.t==='w')onWorld(d)});
   hostConn.on('close',()=>{clearTimeout(timeout);netStatus('Connexion à l’hôte perdue.');if(playing)alert('Connexion à l’hôte perdue.');});
