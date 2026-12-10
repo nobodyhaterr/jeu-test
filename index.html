@@ -16,6 +16,7 @@ input,select{width:100%}
 button{cursor:pointer;background:#ff4655;border-color:#ff4655;font-weight:bold;letter-spacing:1px;text-transform:uppercase}
 button.g{background:#161b26;border-color:#2c3446}
 .row{display:flex;gap:8px;margin-top:8px}.row>*{flex:1}
+#netstatus{margin-top:12px;min-height:18px;color:#ffd0d4;font-size:13px;line-height:1.4;white-space:pre-wrap}
 .wpn{font-size:13px;color:#cfd6e4;margin:6px 0;display:flex;align-items:center;justify-content:space-between}
 .wpn select{width:50%}
 #hud{position:fixed;inset:0;pointer-events:none;display:none}
@@ -50,6 +51,7 @@ button.g{background:#161b26;border-color:#2c3446}
 <div class="row"><button id="solo">Jouer solo (bots)</button></div>
 <div class="row"><button id="host" class="g">Créer une partie</button></div>
 <div class="row"><input id="jc" placeholder="Code de la partie"><button id="join" class="g">Rejoindre</button></div>
+<div id="netstatus" role="status">Multijoueur : crée une partie puis partage le code affiché à l’écran.</div>
 </div></div>
 <div id="hud">
  <div id="cross"><i class="a"></i><i class="b"></i><i class="c"></i><i class="d"></i></div>
@@ -350,31 +352,89 @@ function startSolo(){mode='solo';loadMap(+$('map').value);for(const k in E)delet
  ME=mkEnt('me',nm(),true);setSpawn(ME);
  ['Bot Alpha','Bot Bravo','Bot Charlie'].forEach((n,i)=>{const b=mkEnt('b'+i,n,false);b.bot=1;setSpawn(b)});
  begin()}
-function startHost(){mode='host';loadMap(+$('map').value);for(const k in E)delete E[k];
- CODE=Math.random().toString(36).slice(2,7).toUpperCase();
- peer=new Peer('lo-'+CODE);
- peer.on('open',()=>{ME=mkEnt('h',nm(),true);setSpawn(ME);begin()});
- peer.on('error',e=>alert('Erreur réseau : '+e.type));
- peer.on('connection',c=>{conns.push(c);
+function netStatus(message){const el=$('netstatus');if(el)el.textContent=message;}
+const PEER_OPTIONS={debug:1,config:{iceServers:[
+ {urls:'stun:stun.l.google.com:19302'},
+ {urls:'stun:stun1.l.google.com:19302'}
+]}};
+function peerErrorText(e){const map={
+ 'unavailable-id':'Ce code de partie est déjà utilisé. Réessaie.',
+ 'peer-unavailable':'Partie introuvable. Vérifie le code et vérifie que l’hôte est encore connecté.',
+ 'network':'Serveur de connexion indisponible. Réessaie dans quelques instants.',
+ 'server-error':'Le serveur de connexion rencontre un problème.',
+ 'socket-error':'Connexion au serveur de signalisation impossible.',
+ 'socket-closed':'Connexion au serveur interrompue.',
+ 'webrtc':'Connexion directe impossible entre les deux réseaux. Essaie avec un autre réseau.',
+ 'browser-incompatible':'Ce navigateur ne prend pas en charge WebRTC.'
+ };return map[e&&e.type]||('Erreur réseau : '+(e&&e.type?e.type:'inconnue'));}
+function startHost(){
+ if(playing||peer)return;
+ if(!window.Peer){alert('PeerJS ne s’est pas chargé. Vérifie ta connexion Internet puis recharge la page.');return;}
+ mode='host';loadMap(+$('map').value);for(const k in E)delete E[k];
+ CODE=Math.random().toString(36).slice(2,10).toUpperCase();
+ netStatus('Création de la partie…');
+ peer=new Peer('lo-'+CODE,PEER_OPTIONS);
+ peer.on('open',()=>{
+  ME=mkEnt('h',nm(),true);setSpawn(ME);begin();
+  $('codeh').textContent='CODE DE LA PARTIE : '+CODE;
+  netStatus('Partie créée. Code à partager : '+CODE);
+ });
+ peer.on('error',e=>{const msg=peerErrorText(e);netStatus(msg);alert(msg);});
+ peer.on('disconnected',()=>{netStatus('Connexion au serveur perdue. Tentative de reconnexion…');try{peer.reconnect()}catch(e){}});
+ peer.on('connection',c=>{
+  conns.push(c);
   c.on('data',d=>{
-   if(d.t=='j'){const e=mkEnt(c.peer,d.n,false);setSpawn(e)}
-   else if(d.t=='u'){const e=E[c.peer];if(e){e.tx=d.p[0];e.ty=d.p[1];e.tz=d.p[2];e.yaw=d.r[0];e.pitch=d.r[1];e.w=d.w}}
-   else if(d.t=='h'&&d.d<=300)applyHit(d.to,d.d,d.hd,c.peer,d.wn)});
-  c.on('close',()=>{conns=conns.filter(x=>x!=c);removeEnt(c.peer)})});
- setInterval(()=>{if(!conns.length)return;const m=worldMsg();conns.forEach(c=>c.open&&c.send(m))},66)}
+   if(!d||typeof d!=='object')return;
+   if(d.t==='j'){
+    if(!E[c.peer]){const e=mkEnt(c.peer,String(d.n||'Joueur').slice(0,12),false);setSpawn(e);}
+   }else if(d.t==='u'){
+    const e=E[c.peer];if(e&&Array.isArray(d.p)&&Array.isArray(d.r)&&d.p.length>=3&&d.r.length>=2){
+     e.tx=Number(d.p[0])||0;e.ty=Number(d.p[1])||0;e.tz=Number(d.p[2])||0;
+     e.yaw=Number(d.r[0])||0;e.pitch=Number(d.r[1])||0;e.w=Math.max(0,Math.min(WEAPONS.length-1,Number(d.w)||0));
+    }
+   }else if(d.t==='h'&&Number.isFinite(d.d)&&d.d>0&&d.d<=300)applyHit(d.to,d.d,!!d.hd,c.peer,String(d.wn||'Arme'));
+  });
+  c.on('close',()=>{conns=conns.filter(x=>x!==c);removeEnt(c.peer);});
+  c.on('error',e=>console.warn('Erreur connexion joueur',e));
+ });
+ const syncTimer=setInterval(()=>{
+  if(!peer||peer.destroyed){clearInterval(syncTimer);return;}
+  if(!conns.length)return;
+  const m=worldMsg();conns.forEach(c=>{if(c.open){try{c.send(m)}catch(e){console.warn('Envoi réseau impossible',e)}}});
+ },66);
+}
 function worldMsg(){const pl={};for(const id in E){const e=E[id];pl[id]={n:e.n,p:[e.x,e.y,e.z].map(v=>+v.toFixed(2)),r:[+e.yaw.toFixed(3),+e.pitch.toFixed(3)],w:e.w,hp:e.hp,k:e.k,d:e.d,a:e.a?1:0}}
  return{t:'w',m:MAPID,l:Math.ceil(LEFT),st:MSTATE,pl,kf:KFQ.splice(0)}}
-function startJoin(code){mode='client';peer=new Peer();
- peer.on('open',id=>{for(const k in E)delete E[k];
-  ME=mkEnt(id,nm(),true);hostConn=peer.connect('lo-'+code.toUpperCase().trim(),{reliable:true});
-  hostConn.on('open',()=>hostConn.send({t:'j',n:nm()}));
-  hostConn.on('data',d=>{if(d.t=='w')onWorld(d)});
-  hostConn.on('close',()=>{alert("Connexion à l'hôte perdue.");location.reload()});
-  setInterval(()=>{if(hostConn.open)hostConn.send({t:'u',p:[ME.x,ME.y,ME.z],r:[ME.yaw,ME.pitch],w:ME.w})},66)});
- peer.on('error',e=>alert('Impossible de rejoindre : '+e.type))}
+function startJoin(code){
+ if(playing||peer)return;
+ if(!window.Peer){alert('PeerJS ne s’est pas chargé. Vérifie ta connexion Internet puis recharge la page.');return;}
+ const room=String(code||'').trim().toUpperCase().replace(/^LO-/,'');
+ if(!/^[A-Z0-9]{5,12}$/.test(room)){alert('Entre un code de partie valide.');return;}
+ mode='client';netStatus('Connexion au serveur…');
+ peer=new Peer(undefined,PEER_OPTIONS);
+ peer.on('open',id=>{
+  for(const k in E)delete E[k];
+  ME=mkEnt(id,nm(),true);
+  netStatus('Recherche de la partie '+room+'…');
+  hostConn=peer.connect('lo-'+room,{reliable:true,serialization:'json'});
+  let connected=false;
+  const timeout=setTimeout(()=>{if(!connected&&!playing){netStatus('Délai dépassé. Vérifie le code et que l’hôte a bien créé sa partie.');}},15000);
+  hostConn.on('open',()=>{
+   connected=true;clearTimeout(timeout);
+   netStatus('Connecté ! Chargement de la partie…');
+   hostConn.send({t:'j',n:nm()});
+  });
+  hostConn.on('data',d=>{if(d&&d.t==='w')onWorld(d)});
+  hostConn.on('close',()=>{clearTimeout(timeout);netStatus('Connexion à l’hôte perdue.');if(playing)alert('Connexion à l’hôte perdue.');});
+  hostConn.on('error',e=>{clearTimeout(timeout);const msg=peerErrorText(e);netStatus(msg);alert(msg);});
+  setInterval(()=>{if(hostConn&&hostConn.open&&ME){try{hostConn.send({t:'u',p:[ME.x,ME.y,ME.z],r:[ME.yaw,ME.pitch],w:ME.w})}catch(e){}}},66);
+ });
+ peer.on('error',e=>{const msg=peerErrorText(e);netStatus(msg);alert(msg);});
+ peer.on('disconnected',()=>{netStatus('Connexion au serveur perdue. Tentative de reconnexion…');try{peer.reconnect()}catch(e){}});
+}
 function onWorld(m){
  if(m.m!==MAPID)loadMap(m.m);
- if(!playing){setSpawn(ME);begin()}
+ if(!playing){setSpawn(ME);begin();netStatus('Partie multijoueur connectée.')}
  LEFT=m.l;MSTATE=m.st;if(MSTATE==1){if(!$('end').style.display||$('end').style.display=='none')showEnd()}else hideEnd();
  for(const id in m.pl){const d=m.pl[id];
   if(id===ME.id){const was=ME.a;ME.hp=d.hp;ME.k=d.k;ME.d=d.d;ME.a=!!d.a;if(!was&&ME.a){setSpawn(ME);refillAll()}continue}
@@ -393,6 +453,7 @@ document.querySelectorAll('#wlist select').forEach(s=>s.onchange=e=>SKW[+e.targe
 $('solo').onclick=startSolo;
 $('host').onclick=startHost;
 $('join').onclick=()=>{if(!$('jc').value.trim())return alert('Entre le code de la partie');startJoin($('jc').value)};
+$('jc').addEventListener('keydown',e=>{if(e.key==='Enter')$('join').click()});
 
 addEventListener('keydown',e=>{if(!playing)return;keys[e.code]=1;
  if(e.code.startsWith('Digit')){const i=+e.code.slice(5)-1;if(i>=0&&i<WEAPONS.length&&ME){ME.w=i;VM.forEach((g,j)=>g.visible=j==i)}}
